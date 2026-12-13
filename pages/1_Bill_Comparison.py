@@ -27,265 +27,130 @@ from services.adaption_ai import (
 )
 
 from services.speech_to_text import transcribe_audio
+from services.voice_assistant import generate_speech
 
 
 # =====================================================
-# VOICE SUMMARY HELPERS
+# VOICE HELPERS
 # =====================================================
 
-def clean_voice_text(text, max_sentences=3, max_chars=500):
-    """
-    Convert AI Markdown output into a short spoken summary.
-    """
+def clean_voice_text(text, max_chars=2500):
+    """Clean AI Markdown output before text-to-speech."""
 
     if not text:
         return ""
 
     text = str(text)
 
-    # Remove common Markdown formatting.
     text = re.sub(r"```.*?```", " ", text, flags=re.DOTALL)
-    text = re.sub(r"!\[.*?\]\(.*?\)", " ", text)
-    text = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", text)
-    text = re.sub(r"#{1,6}\s*", "", text)
+    text = re.sub(r"`([^`]*)`", r"\1", text)
+
+    text = re.sub(r"^\s*#{1,6}\s*", "", text, flags=re.MULTILINE)
     text = re.sub(r"\*\*(.*?)\*\*", r"\1", text)
     text = re.sub(r"\*(.*?)\*", r"\1", text)
-    text = re.sub(r"`(.*?)`", r"\1", text)
+    text = re.sub(r"__(.*?)__", r"\1", text)
+    text = re.sub(r"_(.*?)_", r"\1", text)
 
-    lines = []
+    text = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", text)
 
-    for line in text.splitlines():
+    text = re.sub(r"^\s*[-*+]\s+", "", text, flags=re.MULTILINE)
+    text = re.sub(r"^\s*\d+[.)]\s+", "", text, flags=re.MULTILINE)
 
-        line = line.strip()
+    text = re.sub(r"<[^>]+>", " ", text)
+    text = re.sub(r"\s+", " ", text).strip()
 
-        if not line:
-            continue
-
-        line = re.sub(r"^[\-\*\•\d\.\)\s]+", "", line)
-
-        if not line:
-            continue
-
-        # Avoid speaking Markdown table separators.
-        if re.fullmatch(r"[\|\-\:\s]+", line):
-            continue
-
-        lines.append(line)
-
-    cleaned = " ".join(lines)
-
-    cleaned = re.sub(r"\s+", " ", cleaned).strip()
-
-    if not cleaned:
-        return ""
-
-    sentences = re.split(r"(?<=[.!?])\s+", cleaned)
-
-    selected = " ".join(
-        sentences[:max_sentences]
-    ).strip()
-
-    return selected[:max_chars]
+    return text[:max_chars]
 
 
-def build_comparison_voice_summary(
-    previous_details,
-    current_details,
-    comparison,
-    charge_changes,
-    ai_explanation=None,
-    investigation=None
-):
+def render_section_voice(section_name, text_to_read):
     """
-    Build a concise spoken summary using actual bill values
-    and any AI findings already generated.
+    Generate and display audio for one selected section.
+    Audio is generated only when its Listen button is clicked.
     """
 
-    summary_parts = []
+    if not st.session_state.get("voice_enabled", False):
+        return
 
-    previous_amount = previous_details.get("total_amount")
-    current_amount = current_details.get("total_amount")
+    if not text_to_read or not str(text_to_read).strip():
+        return
 
-    previous_units = previous_details.get("units_consumed")
-    current_units = current_details.get("units_consumed")
+    language = st.session_state.get("language", "English")
 
-    # -------------------------------------------------
-    # BILL AMOUNT
-    # -------------------------------------------------
-
-    amount = comparison.get("amount", {})
-    amount_difference = amount.get("difference")
-
-    if (
-        previous_amount is not None
-        and current_amount is not None
-    ):
-
-        summary_parts.append(
-            f"Your previous bill was rupees "
-            f"{previous_amount:.2f}, and your current bill "
-            f"is rupees {current_amount:.2f}."
-        )
-
-    if amount_difference is not None:
-
-        if amount_difference > 0:
-
-            summary_parts.append(
-                f"Your bill increased by rupees "
-                f"{amount_difference:.2f}."
-            )
-
-        elif amount_difference < 0:
-
-            summary_parts.append(
-                f"Your bill decreased by rupees "
-                f"{abs(amount_difference):.2f}."
-            )
-
-        else:
-
-            summary_parts.append(
-                "Your bill amount remained unchanged."
-            )
-
-        percentage = amount.get("percentage_change")
-
-        if percentage is not None:
-
-            summary_parts.append(
-                f"The percentage change is "
-                f"{percentage:.2f} percent."
-            )
-
-    # -------------------------------------------------
-    # CONSUMPTION
-    # -------------------------------------------------
-
-    units = comparison.get("units", {})
-    units_difference = units.get("difference")
-
-    if (
-        previous_units is not None
-        and current_units is not None
-    ):
-
-        summary_parts.append(
-            f"Your previous consumption was "
-            f"{previous_units} units, compared with "
-            f"{current_units} units in the current bill."
-        )
-
-    if units_difference is not None:
-
-        if units_difference > 0:
-
-            summary_parts.append(
-                f"Consumption increased by "
-                f"{units_difference:.2f} units."
-            )
-
-        elif units_difference < 0:
-
-            summary_parts.append(
-                f"Consumption decreased by "
-                f"{abs(units_difference):.2f} units."
-            )
-
-        else:
-
-            summary_parts.append(
-                "Your recorded consumption remained unchanged."
-            )
-
-    # -------------------------------------------------
-    # CHARGE BREAKDOWN
-    # -------------------------------------------------
-
-    changed_charges = []
-
-    for item in charge_changes:
-
-        difference = item.get("difference")
-
-        if difference is None:
-            continue
-
-        if abs(difference) < 0.01:
-            continue
-
-        if difference > 0:
-
-            changed_charges.append(
-                f"{item['charge']} increased by "
-                f"rupees {difference:.2f}"
-            )
-
-        else:
-
-            changed_charges.append(
-                f"{item['charge']} decreased by "
-                f"rupees {abs(difference):.2f}"
-            )
-
-    if changed_charges:
-
-        summary_parts.append(
-            "Important charge changes: "
-            + "; ".join(changed_charges)
-            + "."
-        )
-
-    # -------------------------------------------------
-    # AI EXPLANATION
-    # -------------------------------------------------
-
-    if ai_explanation:
-
-        explanation_text = clean_voice_text(
-            ai_explanation,
-            max_sentences=2,
-            max_chars=350
-        )
-
-        if explanation_text:
-
-            summary_parts.append(
-                "Smart Bill Explanation: "
-                + explanation_text
-            )
-
-    # -------------------------------------------------
-    # AI INVESTIGATION
-    # -------------------------------------------------
-
-    if investigation:
-
-        investigation_text = clean_voice_text(
-            investigation,
-            max_sentences=3,
-            max_chars=450
-        )
-
-        if investigation_text:
-
-            summary_parts.append(
-                "Charge Investigator findings: "
-                + investigation_text
-            )
-
-    # -------------------------------------------------
-    # PRACTICAL VERIFICATION ADVICE
-    # -------------------------------------------------
-
-    summary_parts.append(
-        "Before raising a complaint, verify the meter "
-        "reading, billing period, applicable tariff, "
-        "and individual charge entries against your "
-        "original electricity bills."
+    spoken_text = clean_voice_text(
+        text_to_read,
+        max_chars=2500
     )
 
-    return " ".join(summary_parts)
+    if not spoken_text:
+        return
+
+    audio_hash = hashlib.sha256(
+        f"{language}|{spoken_text}".encode("utf-8")
+    ).hexdigest()
+
+    audio_store = st.session_state.setdefault(
+        "section_voice_audio",
+        {}
+    )
+
+    section_key = re.sub(
+        r"[^a-zA-Z0-9_]",
+        "_",
+        section_name
+    )
+
+    if st.button(
+        f"🔊 Listen: {section_name}",
+        key=f"listen_{section_key}",
+        use_container_width=True
+    ):
+
+        try:
+            with st.spinner(
+                f"Preparing {section_name} audio..."
+            ):
+
+                audio_bytes = generate_speech(
+                    spoken_text,
+                    language
+                )
+
+            if audio_bytes:
+
+                audio_store[section_name] = {
+                    "hash": audio_hash,
+                    "audio": audio_bytes
+                }
+
+                st.session_state["section_voice_audio"] = audio_store
+
+                st.success(
+                    "Audio is ready. Press Play to listen."
+                )
+
+            else:
+
+                st.warning(
+                    "Audio could not be generated. Please try again."
+                )
+
+        except Exception as error:
+
+            st.error(
+                f"Voice generation failed: {error}"
+            )
+
+    saved_audio = audio_store.get(section_name)
+
+    if (
+        saved_audio
+        and saved_audio.get("hash") == audio_hash
+    ):
+
+        st.audio(
+            saved_audio["audio"],
+            format="audio/mp3"
+        )
 
 
 # =====================================================
@@ -304,6 +169,20 @@ def render_page():
     st.info(
         "For accurate results, upload readable text-based PDF bills. "
         "Please verify extracted values against the originals."
+    )
+
+    # =========================================
+    # PAGE INTRODUCTION VOICE
+    # =========================================
+
+    render_section_voice(
+        "Comparison Introduction",
+        """
+        Welcome to BillLens AI electricity bill comparison.
+        Upload your previous and current electricity bills
+        or select Try Demo with Sample Bills to explore
+        how BillLens AI compares electricity usage and charges.
+        """
     )
 
     # =========================================
@@ -753,6 +632,11 @@ def render_page():
 
                 st.markdown(saved_ai_result)
 
+                render_section_voice(
+                    "Smart Bill Explanation",
+                    saved_ai_result
+                )
+
             else:
 
                 st.caption(
@@ -789,14 +673,12 @@ def render_page():
                     "unexplained charge changes..."
                 ):
 
-                    investigation_result = (
-                        investigate_bill_charges(
-                            previous_details=previous_details,
-                            current_details=current_details,
-                            comparison=comparison,
-                            charge_changes=charge_changes,
-                            language=selected_language
-                        )
+                    investigation_result = investigate_bill_charges(
+                        previous_details=previous_details,
+                        current_details=current_details,
+                        comparison=comparison,
+                        charge_changes=charge_changes,
+                        language=selected_language
                     )
 
                     st.session_state[
@@ -811,39 +693,17 @@ def render_page():
 
                 st.markdown(saved_investigation)
 
+                render_section_voice(
+                    "AI Charge Investigator",
+                    saved_investigation
+                )
+
             else:
 
                 st.caption(
                     "Run the investigation to find out which "
                     "charge changes deserve a closer look."
                 )
-
-            # =====================================
-            # BUILD DYNAMIC VOICE SUMMARY
-            # =====================================
-
-            comparison_voice_summary = (
-                build_comparison_voice_summary(
-                    previous_details=previous_details,
-                    current_details=current_details,
-                    comparison=comparison,
-                    charge_changes=charge_changes,
-                    ai_explanation=saved_ai_result,
-                    investigation=saved_investigation
-                )
-            )
-
-            # Store the summary for app.py voice assistant.
-            if "voice_summaries" not in st.session_state:
-                st.session_state["voice_summaries"] = {}
-
-            st.session_state["voice_summaries"]["Comparison"] = (
-                comparison_voice_summary
-            )
-
-            st.session_state["comparison_voice_summary"] = (
-                comparison_voice_summary
-            )
 
             # =====================================
             # MULTILINGUAL AI BILL ASSISTANT
@@ -869,7 +729,10 @@ def render_page():
             if chat_key not in st.session_state:
                 st.session_state[chat_key] = []
 
-            # Display previous messages.
+            # =====================================
+            # DISPLAY CHAT HISTORY
+            # =====================================
+
             for message in st.session_state[chat_key]:
 
                 with st.chat_message(message["role"]):
@@ -1068,6 +931,26 @@ def render_page():
 
                     st.session_state[chat_key] = []
                     st.rerun()
+
+            # =====================================
+            # LATEST BILLENS AI ANSWER VOICE
+            # =====================================
+
+            latest_chat_answer = None
+
+            for message in reversed(st.session_state[chat_key]):
+
+                if message.get("role") == "assistant":
+
+                    latest_chat_answer = message.get("content")
+                    break
+
+            if latest_chat_answer:
+
+                render_section_voice(
+                    "Latest BillLens AI Answer",
+                    latest_chat_answer
+                )
 
             # =====================================
             # EXTRACTED PDF TEXT
