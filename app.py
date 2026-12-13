@@ -42,6 +42,7 @@ for key, value in {
     "current_page": "Home",
     "voice_audio": None,
     "voice_page": None,
+    "voice_audio_text": None,
     "voice_error": None
 }.items():
     if key not in st.session_state:
@@ -107,6 +108,34 @@ div[data-testid="stVerticalBlockBorderWrapper"] {
     border-radius: 16px;
 }
 
+/* =================================================
+   EQUAL HEIGHT HOME NAVIGATION CARDS
+   ================================================= */
+
+/* Give all four home cards the same height. */
+div[class*="st-key-home_card_"] {
+    height: 220px;
+    min-height: 220px;
+    box-sizing: border-box;
+}
+
+/* Apply consistent sizing to the bordered card. */
+div[class*="st-key-home_card_"] [data-testid="stVerticalBlockBorderWrapper"] {
+    height: 220px;
+    min-height: 220px;
+    box-sizing: border-box;
+}
+
+/* Keep card content and navigation buttons aligned. */
+div[class*="st-key-home_card_"] [data-testid="stVerticalBlock"] {
+    height: 100%;
+    min-height: 220px;
+    box-sizing: border-box;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+}
+
 </style>
 """, unsafe_allow_html=True)
 
@@ -163,7 +192,7 @@ def load_feature_page(filename):
 
 
 # =====================================================
-# VOICE
+# VOICE SUMMARIES
 # =====================================================
 
 VOICE_SUMMARIES = {
@@ -247,27 +276,73 @@ VOICE_SUMMARIES = {
 }
 
 
+# =====================================================
+# VOICE PLAYBACK
+# =====================================================
+
 def render_voice(page):
+    """
+    Play a concise page summary in the selected language.
+
+    Feature pages can provide a data-driven summary by setting:
+        st.session_state["voice_summaries"]["Comparison"] = "..."
+
+    The comparison page should build that text from verified bill values
+    and the AI findings actually displayed to the user.
+    """
+
     if not st.session_state.voice_enabled:
         return
 
     language = st.session_state.language
-    summary = VOICE_SUMMARIES.get(
-        language, VOICE_SUMMARIES["English"]
-    ).get(page, VOICE_SUMMARIES["English"]["Home"])
 
-    if st.session_state.voice_page != page:
+    summaries = st.session_state.get("voice_summaries", {})
+    custom_summary = (
+        summaries.get(page)
+        if isinstance(summaries, dict)
+        else None
+    )
+
+    if not custom_summary and page == "Comparison":
+        custom_summary = st.session_state.get(
+            "comparison_voice_summary"
+        )
+
+    default_summary = VOICE_SUMMARIES.get(
+        language,
+        VOICE_SUMMARIES["English"]
+    ).get(
+        page,
+        VOICE_SUMMARIES["English"]["Home"]
+    )
+
+    summary = (
+        custom_summary.strip()
+        if isinstance(custom_summary, str) and custom_summary.strip()
+        else default_summary
+    )
+
+    # Regenerate if page or spoken content changes.
+    if (
+        st.session_state.voice_page != page
+        or st.session_state.voice_audio_text != summary
+    ):
         st.session_state.voice_audio = None
         st.session_state.voice_error = None
 
         try:
             st.session_state.voice_audio = generate_speech(
-                summary, language
+                summary,
+                language
             )
+
             st.session_state.voice_page = page
+            st.session_state.voice_audio_text = summary
+
         except Exception:
             st.session_state.voice_error = (
-                "Voice playback is unavailable. Check your internet connection."
+                "Voice playback is unavailable. "
+                "Check your internet connection."
             )
 
     if st.session_state.voice_error:
@@ -324,6 +399,7 @@ if st.session_state.onboarding_step == "welcome":
     )
 
     left, middle, right = st.columns([1, 2, 1])
+
     with middle:
         if st.button("Get Started →", use_container_width=True):
             st.session_state.onboarding_step = "language"
@@ -346,6 +422,7 @@ if st.session_state.onboarding_step == "language":
     st.title("Choose your language")
 
     language_names = list(LANGUAGES.values())
+
     selected_label = st.selectbox(
         "Preferred language",
         language_names,
@@ -383,15 +460,26 @@ with top1:
 with top2:
     icon = "🔊" if st.session_state.voice_enabled else "🔇"
 
-    if st.button(icon, help="Toggle read-aloud", use_container_width=True):
-        st.session_state.voice_enabled = not st.session_state.voice_enabled
+    if st.button(
+        icon,
+        help="Toggle read-aloud",
+        use_container_width=True
+    ):
+        st.session_state.voice_enabled = (
+            not st.session_state.voice_enabled
+        )
         st.session_state.voice_audio = None
         st.session_state.voice_page = None
+        st.session_state.voice_audio_text = None
         st.session_state.voice_error = None
         st.rerun()
 
 with top3:
-    if st.button("⚙️", help="Settings", use_container_width=True):
+    if st.button(
+        "⚙️",
+        help="Settings",
+        use_container_width=True
+    ):
         st.session_state.current_page = "Settings"
         st.rerun()
 
@@ -413,6 +501,7 @@ nav_cols = st.columns(4)
 
 for index, page in enumerate(pages):
     with nav_cols[index]:
+
         if st.button(
             nav_labels[page],
             key=f"nav_{page}",
@@ -426,6 +515,7 @@ for index, page in enumerate(pages):
             st.session_state.current_page = page
             st.session_state.voice_audio = None
             st.session_state.voice_page = None
+            st.session_state.voice_audio_text = None
             st.rerun()
 
 st.divider()
@@ -437,8 +527,10 @@ st.divider()
 
 current_page = st.session_state.current_page
 
-render_voice(current_page)
 
+# =====================================================
+# HOME
+# =====================================================
 
 if current_page == "Home":
 
@@ -454,68 +546,131 @@ if current_page == "Home":
     c1, c2 = st.columns(2)
 
     with c1:
-        with st.container(border=True):
+        with st.container(
+            border=True,
+            key="home_card_compare"
+        ):
             st.subheader("📊 Bill Comparison")
+
             st.write(
                 "Compare two electricity bills, identify changes "
                 "and understand charge differences."
             )
-            if st.button("Compare bills →", key="home_compare",
-                         use_container_width=True):
+
+            if st.button(
+                "Compare bills →",
+                key="home_compare",
+                use_container_width=True
+            ):
                 st.session_state.current_page = "Comparison"
                 st.session_state.voice_page = None
+                st.session_state.voice_audio_text = None
                 st.rerun()
 
     with c2:
-        with st.container(border=True):
+        with st.container(
+            border=True,
+            key="home_card_insights"
+        ):
             st.subheader("💡 Appliance Insights")
+
             st.write(
                 "Estimate household appliance consumption "
                 "and explore electricity costs."
             )
-            if st.button("Explore appliances →", key="home_insights",
-                         use_container_width=True):
+
+            if st.button(
+                "Explore appliances →",
+                key="home_insights",
+                use_container_width=True
+            ):
                 st.session_state.current_page = "Insights"
                 st.session_state.voice_page = None
+                st.session_state.voice_audio_text = None
                 st.rerun()
 
     c3, c4 = st.columns(2)
 
     with c3:
-        with st.container(border=True):
+        with st.container(
+            border=True,
+            key="home_card_history"
+        ):
             st.subheader("🕘 Bill History")
-            st.write("Review your saved bill comparisons.")
-            if st.button("View history →", key="home_history",
-                         use_container_width=True):
+
+            st.write(
+                "Review your saved bill comparisons."
+            )
+
+            if st.button(
+                "View history →",
+                key="home_history",
+                use_container_width=True
+            ):
                 st.session_state.current_page = "History"
                 st.session_state.voice_page = None
+                st.session_state.voice_audio_text = None
                 st.rerun()
 
     with c4:
-        with st.container(border=True):
+        with st.container(
+            border=True,
+            key="home_card_settings"
+        ):
             st.subheader("⚙️ Settings")
-            st.write("Manage your language and read-aloud preference.")
-            if st.button("Open settings →", key="home_settings",
-                         use_container_width=True):
+
+            st.write(
+                "Manage your language and read-aloud preference."
+            )
+
+            if st.button(
+                "Open settings →",
+                key="home_settings",
+                use_container_width=True
+            ):
                 st.session_state.current_page = "Settings"
                 st.session_state.voice_page = None
+                st.session_state.voice_audio_text = None
                 st.rerun()
 
+    render_voice(current_page)
+
+
+# =====================================================
+# COMPARISON
+# =====================================================
 
 elif current_page == "Comparison":
+
     load_feature_page("1_Bill_Comparison.py")
 
+    # Run after the comparison page so its summary is available.
+    render_voice(current_page)
+
+
+# =====================================================
+# APPLIANCE INSIGHTS
+# =====================================================
 
 elif current_page == "Insights":
+
     load_feature_page("2_Appliance_Insights.py")
 
+    render_voice(current_page)
+
+
+# =====================================================
+# BILL HISTORY
+# =====================================================
 
 elif current_page == "History":
 
     st.title("🕘 Bill Comparison History")
+
     history = get_history()
 
     if history:
+
         st.write(f"Saved comparisons: {len(history)}")
 
         st.dataframe(
@@ -524,15 +679,18 @@ elif current_page == "History":
                     "Date": item["created_at"],
                     "Previous bill": (
                         f"₹{item['previous_amount']:,.2f}"
-                        if item["previous_amount"] is not None else "—"
+                        if item["previous_amount"] is not None
+                        else "—"
                     ),
                     "Current bill": (
                         f"₹{item['current_amount']:,.2f}"
-                        if item["current_amount"] is not None else "—"
+                        if item["current_amount"] is not None
+                        else "—"
                     ),
                     "Bill change": (
                         f"₹{item['amount_change']:+,.2f}"
-                        if item["amount_change"] is not None else "—"
+                        if item["amount_change"] is not None
+                        else "—"
                     ),
                     "Previous units": item["previous_units"],
                     "Current units": item["current_units"],
@@ -549,11 +707,18 @@ elif current_page == "History":
             st.rerun()
 
     else:
+
         st.info(
             "No saved comparisons yet. Compare two electricity bills "
             "to see your history here."
         )
 
+    render_voice(current_page)
+
+
+# =====================================================
+# SETTINGS
+# =====================================================
 
 elif current_page == "Settings":
 
@@ -578,9 +743,11 @@ elif current_page == "Settings":
     )
 
     if chosen_language != st.session_state.language:
+
         st.session_state.language = chosen_language
         st.session_state.voice_audio = None
         st.session_state.voice_page = None
+        st.session_state.voice_audio_text = None
         st.rerun()
 
     st.divider()
@@ -593,15 +760,19 @@ elif current_page == "Settings":
     )
 
     if voice_choice != st.session_state.voice_enabled:
+
         st.session_state.voice_enabled = voice_choice
         st.session_state.voice_audio = None
         st.session_state.voice_page = None
+        st.session_state.voice_audio_text = None
         st.rerun()
 
     st.caption(
         "Voice generation uses an internet connection. "
         "Only short page summaries are sent for speech generation."
     )
+
+    render_voice(current_page)
 
 
 # =====================================================

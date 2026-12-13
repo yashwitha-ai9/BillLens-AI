@@ -2,6 +2,7 @@
 import streamlit as st
 import pandas as pd
 import hashlib
+import re
 
 from io import BytesIO
 from pathlib import Path
@@ -25,6 +26,271 @@ from services.adaption_ai import (
     answer_bill_question
 )
 
+from services.speech_to_text import transcribe_audio
+
+
+# =====================================================
+# VOICE SUMMARY HELPERS
+# =====================================================
+
+def clean_voice_text(text, max_sentences=3, max_chars=500):
+    """
+    Convert AI Markdown output into a short spoken summary.
+    """
+
+    if not text:
+        return ""
+
+    text = str(text)
+
+    # Remove common Markdown formatting.
+    text = re.sub(r"```.*?```", " ", text, flags=re.DOTALL)
+    text = re.sub(r"!\[.*?\]\(.*?\)", " ", text)
+    text = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", text)
+    text = re.sub(r"#{1,6}\s*", "", text)
+    text = re.sub(r"\*\*(.*?)\*\*", r"\1", text)
+    text = re.sub(r"\*(.*?)\*", r"\1", text)
+    text = re.sub(r"`(.*?)`", r"\1", text)
+
+    lines = []
+
+    for line in text.splitlines():
+
+        line = line.strip()
+
+        if not line:
+            continue
+
+        line = re.sub(r"^[\-\*\•\d\.\)\s]+", "", line)
+
+        if not line:
+            continue
+
+        # Avoid speaking Markdown table separators.
+        if re.fullmatch(r"[\|\-\:\s]+", line):
+            continue
+
+        lines.append(line)
+
+    cleaned = " ".join(lines)
+
+    cleaned = re.sub(r"\s+", " ", cleaned).strip()
+
+    if not cleaned:
+        return ""
+
+    sentences = re.split(r"(?<=[.!?])\s+", cleaned)
+
+    selected = " ".join(
+        sentences[:max_sentences]
+    ).strip()
+
+    return selected[:max_chars]
+
+
+def build_comparison_voice_summary(
+    previous_details,
+    current_details,
+    comparison,
+    charge_changes,
+    ai_explanation=None,
+    investigation=None
+):
+    """
+    Build a concise spoken summary using actual bill values
+    and any AI findings already generated.
+    """
+
+    summary_parts = []
+
+    previous_amount = previous_details.get("total_amount")
+    current_amount = current_details.get("total_amount")
+
+    previous_units = previous_details.get("units_consumed")
+    current_units = current_details.get("units_consumed")
+
+    # -------------------------------------------------
+    # BILL AMOUNT
+    # -------------------------------------------------
+
+    amount = comparison.get("amount", {})
+    amount_difference = amount.get("difference")
+
+    if (
+        previous_amount is not None
+        and current_amount is not None
+    ):
+
+        summary_parts.append(
+            f"Your previous bill was rupees "
+            f"{previous_amount:.2f}, and your current bill "
+            f"is rupees {current_amount:.2f}."
+        )
+
+    if amount_difference is not None:
+
+        if amount_difference > 0:
+
+            summary_parts.append(
+                f"Your bill increased by rupees "
+                f"{amount_difference:.2f}."
+            )
+
+        elif amount_difference < 0:
+
+            summary_parts.append(
+                f"Your bill decreased by rupees "
+                f"{abs(amount_difference):.2f}."
+            )
+
+        else:
+
+            summary_parts.append(
+                "Your bill amount remained unchanged."
+            )
+
+        percentage = amount.get("percentage_change")
+
+        if percentage is not None:
+
+            summary_parts.append(
+                f"The percentage change is "
+                f"{percentage:.2f} percent."
+            )
+
+    # -------------------------------------------------
+    # CONSUMPTION
+    # -------------------------------------------------
+
+    units = comparison.get("units", {})
+    units_difference = units.get("difference")
+
+    if (
+        previous_units is not None
+        and current_units is not None
+    ):
+
+        summary_parts.append(
+            f"Your previous consumption was "
+            f"{previous_units} units, compared with "
+            f"{current_units} units in the current bill."
+        )
+
+    if units_difference is not None:
+
+        if units_difference > 0:
+
+            summary_parts.append(
+                f"Consumption increased by "
+                f"{units_difference:.2f} units."
+            )
+
+        elif units_difference < 0:
+
+            summary_parts.append(
+                f"Consumption decreased by "
+                f"{abs(units_difference):.2f} units."
+            )
+
+        else:
+
+            summary_parts.append(
+                "Your recorded consumption remained unchanged."
+            )
+
+    # -------------------------------------------------
+    # CHARGE BREAKDOWN
+    # -------------------------------------------------
+
+    changed_charges = []
+
+    for item in charge_changes:
+
+        difference = item.get("difference")
+
+        if difference is None:
+            continue
+
+        if abs(difference) < 0.01:
+            continue
+
+        if difference > 0:
+
+            changed_charges.append(
+                f"{item['charge']} increased by "
+                f"rupees {difference:.2f}"
+            )
+
+        else:
+
+            changed_charges.append(
+                f"{item['charge']} decreased by "
+                f"rupees {abs(difference):.2f}"
+            )
+
+    if changed_charges:
+
+        summary_parts.append(
+            "Important charge changes: "
+            + "; ".join(changed_charges)
+            + "."
+        )
+
+    # -------------------------------------------------
+    # AI EXPLANATION
+    # -------------------------------------------------
+
+    if ai_explanation:
+
+        explanation_text = clean_voice_text(
+            ai_explanation,
+            max_sentences=2,
+            max_chars=350
+        )
+
+        if explanation_text:
+
+            summary_parts.append(
+                "Smart Bill Explanation: "
+                + explanation_text
+            )
+
+    # -------------------------------------------------
+    # AI INVESTIGATION
+    # -------------------------------------------------
+
+    if investigation:
+
+        investigation_text = clean_voice_text(
+            investigation,
+            max_sentences=3,
+            max_chars=450
+        )
+
+        if investigation_text:
+
+            summary_parts.append(
+                "Charge Investigator findings: "
+                + investigation_text
+            )
+
+    # -------------------------------------------------
+    # PRACTICAL VERIFICATION ADVICE
+    # -------------------------------------------------
+
+    summary_parts.append(
+        "Before raising a complaint, verify the meter "
+        "reading, billing period, applicable tariff, "
+        "and individual charge entries against your "
+        "original electricity bills."
+    )
+
+    return " ".join(summary_parts)
+
+
+# =====================================================
+# MAIN PAGE
+# =====================================================
 
 def render_page():
 
@@ -80,6 +346,7 @@ def render_page():
             st.rerun()
 
         else:
+
             st.error(
                 "Sample bills are missing from data/sample_bills."
             )
@@ -280,6 +547,7 @@ def render_page():
                 )
 
             else:
+
                 a.metric(
                     "Bill amount change",
                     "Unavailable"
@@ -293,6 +561,7 @@ def render_page():
                 )
 
             else:
+
                 b.metric(
                     "Consumption change",
                     "Unavailable"
@@ -306,6 +575,7 @@ def render_page():
                 )
 
             else:
+
                 c.metric(
                     "Billing days change",
                     "Unavailable"
@@ -549,6 +819,33 @@ def render_page():
                 )
 
             # =====================================
+            # BUILD DYNAMIC VOICE SUMMARY
+            # =====================================
+
+            comparison_voice_summary = (
+                build_comparison_voice_summary(
+                    previous_details=previous_details,
+                    current_details=current_details,
+                    comparison=comparison,
+                    charge_changes=charge_changes,
+                    ai_explanation=saved_ai_result,
+                    investigation=saved_investigation
+                )
+            )
+
+            # Store the summary for app.py voice assistant.
+            if "voice_summaries" not in st.session_state:
+                st.session_state["voice_summaries"] = {}
+
+            st.session_state["voice_summaries"]["Comparison"] = (
+                comparison_voice_summary
+            )
+
+            st.session_state["comparison_voice_summary"] = (
+                comparison_voice_summary
+            )
+
+            # =====================================
             # MULTILINGUAL AI BILL ASSISTANT
             # =====================================
 
@@ -565,18 +862,23 @@ def render_page():
                 f"Assistant language: {selected_language}"
             )
 
-            chat_key = f"bill_chat_{comparison_id}_{selected_language}"
+            chat_key = (
+                f"bill_chat_{comparison_id}_{selected_language}"
+            )
 
             if chat_key not in st.session_state:
                 st.session_state[chat_key] = []
 
-            # Display previous messages
+            # Display previous messages.
             for message in st.session_state[chat_key]:
 
                 with st.chat_message(message["role"]):
                     st.markdown(message["content"])
 
-            # Suggested questions
+            # =====================================
+            # SUGGESTED QUESTIONS
+            # =====================================
+
             with st.expander("💡 Try asking these questions"):
 
                 suggestions = [
@@ -599,8 +901,98 @@ def render_page():
 
                         st.rerun()
 
+            # =====================================
+            # VOICE INPUT AND TRANSCRIPTION
+            # =====================================
+
+            st.markdown("#### 🎙️ Ask using your voice")
+
+            st.caption(
+                "Record your question in your selected language. "
+                "The recording is sent to Google's speech-recognition "
+                "service for transcription. Review the transcript "
+                "before sending it to BillLens AI."
+            )
+
+            audio_key = (
+                f"bill_voice_{comparison_id}_{selected_language}"
+            )
+
+            transcript_widget_key = (
+                f"bill_transcript_editor_{comparison_id}_{selected_language}"
+            )
+
+            processed_audio_key = (
+                f"bill_processed_audio_{comparison_id}_{selected_language}"
+            )
+
+            audio_file = st.audio_input(
+                "Record your question",
+                key=audio_key
+            )
+
+            if audio_file is not None:
+
+                audio_hash = hashlib.sha256(
+                    audio_file.getvalue()
+                ).hexdigest()
+
+                if (
+                    st.session_state.get(processed_audio_key)
+                    != audio_hash
+                ):
+
+                    try:
+
+                        with st.spinner("Transcribing your voice..."):
+
+                            transcript = transcribe_audio(
+                                audio_file,
+                                selected_language
+                            )
+
+                        st.session_state[processed_audio_key] = (
+                            audio_hash
+                        )
+
+                        st.session_state[transcript_widget_key] = (
+                            transcript or ""
+                        )
+
+                        if not transcript:
+
+                            st.warning(
+                                "Speech could not be recognized. "
+                                "Please try recording again or type "
+                                "your question."
+                            )
+
+                    except RuntimeError as error:
+
+                        st.error(str(error))
+
+            # =====================================
+            # TRANSCRIPT REVIEW
+            # =====================================
+
+            edited_transcript = st.text_area(
+                "Review or edit your voice transcript:",
+                key=transcript_widget_key,
+                height=100,
+                placeholder="Your spoken question will appear here..."
+            )
+
+            voice_submit = st.button(
+                "Send voice question",
+                key=f"send_voice_{comparison_id}_{selected_language}"
+            )
+
+            # =====================================
+            # TEXT INPUT
+            # =====================================
+
             user_question = st.chat_input(
-                "Ask a question about your electricity bills..."
+                "Or type a question about your electricity bills..."
             )
 
             pending_question = st.session_state.pop(
@@ -608,7 +1000,27 @@ def render_page():
                 None
             )
 
-            question = user_question or pending_question
+            voice_question = None
+
+            if voice_submit:
+
+                voice_question = edited_transcript.strip()
+
+                if not voice_question:
+
+                    st.warning(
+                        "Please record or enter a question first."
+                    )
+
+            question = (
+                user_question
+                or pending_question
+                or voice_question
+            )
+
+            # =====================================
+            # PROCESS USER QUESTION
+            # =====================================
 
             if question:
 
@@ -643,6 +1055,10 @@ def render_page():
                     "content": answer
                 })
 
+            # =====================================
+            # CLEAR CONVERSATION
+            # =====================================
+
             if st.session_state[chat_key]:
 
                 if st.button(
@@ -652,7 +1068,6 @@ def render_page():
 
                     st.session_state[chat_key] = []
                     st.rerun()
-
 
             # =====================================
             # EXTRACTED PDF TEXT
