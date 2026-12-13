@@ -2,10 +2,11 @@
 import streamlit as st
 import streamlit.components.v1 as components
 import importlib.util
+import re
 from pathlib import Path
 
 from services.history_manager import get_history, clear_history
-from services.voice_assistant import generate_speech, get_supported_languages
+from services.voice_assistant import generate_speech
 
 
 # =====================================================
@@ -47,6 +48,349 @@ for key, value in {
 }.items():
     if key not in st.session_state:
         st.session_state[key] = value
+
+
+# =====================================================
+# VOICE VOCABULARY
+# =====================================================
+
+# These translations replace common English bill terms
+# before speech generation.
+#
+# Longer phrases are replaced before shorter phrases
+# to avoid partial replacements.
+
+VOICE_TERMS = {
+    "Telugu": {
+        "previous bill": "గత నెల విద్యుత్ బిల్లు",
+        "current bill": "ఈ నెల విద్యుత్ బిల్లు",
+        "energy charges": "విద్యుత్ వినియోగానికి అయిన ఖర్చు",
+        "consumption charges": "విద్యుత్ వాడకానికి అయిన ఖర్చు",
+        "fixed charges": "స్థిర ఛార్జీలు",
+        "other charges": "ఇతర ఛార్జీలు",
+        "total amount": "మొత్తం బిల్లు మొత్తం",
+        "total bill": "మొత్తం విద్యుత్ బిల్లు",
+        "bill amount": "బిల్లు మొత్తం",
+        "bill comparison": "విద్యుత్ బిల్లుల పోలిక",
+        "charge changes": "ఛార్జీలలో మార్పులు",
+        "units consumed": "వాడిన విద్యుత్ యూనిట్లు",
+        "electricity consumption": "విద్యుత్ వినియోగం",
+        "consumption": "మీరు వాడిన విద్యుత్",
+        "increase": "పెరుగుదల",
+        "increased": "పెరిగింది",
+        "decrease": "తగ్గుదల",
+        "decreased": "తగ్గింది",
+        "changes": "మార్పులు",
+        "units": "యూనిట్లు",
+        "charges": "ఛార్జీలు",
+        "amount": "మొత్తం",
+        "previous": "గత",
+        "current": "ప్రస్తుత",
+        "electricity bill": "విద్యుత్ బిల్లు",
+        "savings": "ఆదా",
+        "appliance": "విద్యుత్ పరికరం"
+    },
+
+    "Hindi": {
+        "previous bill": "पिछले महीने का बिजली बिल",
+        "current bill": "इस महीने का बिजली बिल",
+        "energy charges": "बिजली उपयोग का शुल्क",
+        "consumption charges": "बिजली खपत का शुल्क",
+        "fixed charges": "निश्चित शुल्क",
+        "other charges": "अन्य शुल्क",
+        "total amount": "कुल राशि",
+        "total bill": "कुल बिजली बिल",
+        "bill amount": "बिल की राशि",
+        "bill comparison": "बिजली बिल की तुलना",
+        "charge changes": "शुल्क में बदलाव",
+        "units consumed": "इस्तेमाल की गई बिजली की यूनिट",
+        "electricity consumption": "बिजली की खपत",
+        "consumption": "आपके द्वारा इस्तेमाल की गई बिजली",
+        "increase": "बढ़ोतरी",
+        "increased": "बढ़ गया",
+        "decrease": "कमी",
+        "decreased": "कम हो गया",
+        "changes": "बदलाव",
+        "units": "यूनिट",
+        "charges": "शुल्क",
+        "amount": "राशि",
+        "previous": "पिछला",
+        "current": "वर्तमान",
+        "electricity bill": "बिजली बिल",
+        "savings": "बचत",
+        "appliance": "बिजली का उपकरण"
+    },
+
+    "Tamil": {
+        "previous bill": "கடந்த மாத மின்சாரக் கட்டணம்",
+        "current bill": "இந்த மாத மின்சாரக் கட்டணம்",
+        "energy charges": "மின்சாரப் பயன்பாட்டுக்கான கட்டணம்",
+        "consumption charges": "மின்சாரப் பயன்பாட்டுக் கட்டணம்",
+        "fixed charges": "நிலையான கட்டணம்",
+        "other charges": "மற்ற கட்டணங்கள்",
+        "total amount": "மொத்தத் தொகை",
+        "total bill": "மொத்த மின்சாரக் கட்டணம்",
+        "bill amount": "கட்டணத் தொகை",
+        "bill comparison": "மின்சாரக் கட்டண ஒப்பீடு",
+        "charge changes": "கட்டண மாற்றங்கள்",
+        "units consumed": "பயன்படுத்திய மின்சார அலகுகள்",
+        "electricity consumption": "மின்சாரப் பயன்பாடு",
+        "consumption": "நீங்கள் பயன்படுத்திய மின்சாரம்",
+        "increase": "அதிகரிப்பு",
+        "increased": "அதிகரித்துள்ளது",
+        "decrease": "குறைவு",
+        "decreased": "குறைந்துள்ளது",
+        "changes": "மாற்றங்கள்",
+        "units": "அலகுகள்",
+        "charges": "கட்டணங்கள்",
+        "amount": "தொகை",
+        "previous": "முந்தைய",
+        "current": "தற்போதைய",
+        "electricity bill": "மின்சாரக் கட்டணம்",
+        "savings": "சேமிப்பு",
+        "appliance": "மின்சாதனம்"
+    },
+
+    "Kannada": {
+        "previous bill": "ಹಿಂದಿನ ತಿಂಗಳ ವಿದ್ಯುತ್ ಬಿಲ್",
+        "current bill": "ಈ ತಿಂಗಳ ವಿದ್ಯುತ್ ಬಿಲ್",
+        "energy charges": "ವಿದ್ಯುತ್ ಬಳಕೆಯ ವೆಚ್ಚ",
+        "consumption charges": "ವಿದ್ಯುತ್ ಬಳಕೆಯ ಶುಲ್ಕ",
+        "fixed charges": "ಸ್ಥಿರ ಶುಲ್ಕಗಳು",
+        "other charges": "ಇತರ ಶುಲ್ಕಗಳು",
+        "total amount": "ಒಟ್ಟು ಮೊತ್ತ",
+        "total bill": "ಒಟ್ಟು ವಿದ್ಯುತ್ ಬಿಲ್",
+        "bill amount": "ಬಿಲ್ ಮೊತ್ತ",
+        "bill comparison": "ವಿದ್ಯುತ್ ಬಿಲ್ ಹೋಲಿಕೆ",
+        "charge changes": "ಶುಲ್ಕಗಳಲ್ಲಿನ ಬದಲಾವಣೆಗಳು",
+        "units consumed": "ಬಳಸಿದ ವಿದ್ಯುತ್ ಯೂನಿಟ್‌ಗಳು",
+        "electricity consumption": "ವಿದ್ಯುತ್ ಬಳಕೆ",
+        "consumption": "ನೀವು ಬಳಸಿದ ವಿದ್ಯುತ್",
+        "increase": "ಹೆಚ್ಚಳ",
+        "increased": "ಹೆಚ್ಚಾಗಿದೆ",
+        "decrease": "ಇಳಿಕೆ",
+        "decreased": "ಕಡಿಮೆಯಾಗಿದೆ",
+        "changes": "ಬದಲಾವಣೆಗಳು",
+        "units": "ಯೂನಿಟ್‌ಗಳು",
+        "charges": "ಶುಲ್ಕಗಳು",
+        "amount": "ಮೊತ್ತ",
+        "previous": "ಹಿಂದಿನ",
+        "current": "ಪ್ರಸ್ತುತ",
+        "electricity bill": "ವಿದ್ಯುತ್ ಬಿಲ್",
+        "savings": "ಉಳಿತಾಯ",
+        "appliance": "ವಿದ್ಯುತ್ ಉಪಕರಣ"
+    },
+
+    "Malayalam": {
+        "previous bill": "കഴിഞ്ഞ മാസത്തെ വൈദ്യുതി ബിൽ",
+        "current bill": "ഈ മാസത്തെ വൈദ്യുതി ബിൽ",
+        "energy charges": "വൈദ്യുതി ഉപയോഗത്തിനുള്ള ചെലവ്",
+        "consumption charges": "വൈദ്യുതി ഉപയോഗത്തിനുള്ള നിരക്ക്",
+        "fixed charges": "സ്ഥിര നിരക്കുകൾ",
+        "other charges": "മറ്റ് നിരക്കുകൾ",
+        "total amount": "ആകെ തുക",
+        "total bill": "ആകെ വൈദ്യുതി ബിൽ",
+        "bill amount": "ബിൽ തുക",
+        "bill comparison": "വൈദ്യുതി ബിൽ താരതമ്യം",
+        "charge changes": "നിരക്കുകളിലെ മാറ്റങ്ങൾ",
+        "units consumed": "ഉപയോഗിച്ച വൈദ്യുതി യൂണിറ്റുകൾ",
+        "electricity consumption": "വൈദ്യുതി ഉപയോഗം",
+        "consumption": "നിങ്ങൾ ഉപയോഗിച്ച വൈദ്യുതി",
+        "increase": "വർധനവ്",
+        "increased": "വർധിച്ചു",
+        "decrease": "കുറവ്",
+        "decreased": "കുറഞ്ഞു",
+        "changes": "മാറ്റങ്ങൾ",
+        "units": "യൂണിറ്റുകൾ",
+        "charges": "നിരക്കുകൾ",
+        "amount": "തുക",
+        "previous": "മുൻ",
+        "current": "നിലവിലെ",
+        "electricity bill": "വൈദ്യുതി ബിൽ",
+        "savings": "ലാഭം",
+        "appliance": "വൈദ്യുത ഉപകരണം"
+    },
+
+    "Bengali": {
+        "previous bill": "আগের মাসের বিদ্যুৎ বিল",
+        "current bill": "এই মাসের বিদ্যুৎ বিল",
+        "energy charges": "বিদ্যুৎ ব্যবহারের খরচ",
+        "consumption charges": "বিদ্যুৎ ব্যবহারের চার্জ",
+        "fixed charges": "নির্দিষ্ট চার্জ",
+        "other charges": "অন্যান্য চার্জ",
+        "total amount": "মোট পরিমাণ",
+        "total bill": "মোট বিদ্যুৎ বিল",
+        "bill amount": "বিলের পরিমাণ",
+        "bill comparison": "বিদ্যুৎ বিলের তুলনা",
+        "charge changes": "চার্জের পরিবর্তন",
+        "units consumed": "ব্যবহৃত বিদ্যুতের ইউনিট",
+        "electricity consumption": "বিদ্যুৎ ব্যবহার",
+        "consumption": "আপনার ব্যবহৃত বিদ্যুৎ",
+        "increase": "বৃদ্ধি",
+        "increased": "বেড়েছে",
+        "decrease": "হ্রাস",
+        "decreased": "কমেছে",
+        "changes": "পরিবর্তন",
+        "units": "ইউনিট",
+        "charges": "চার্জ",
+        "amount": "পরিমাণ",
+        "previous": "আগের",
+        "current": "বর্তমান",
+        "electricity bill": "বিদ্যুৎ বিল",
+        "savings": "সঞ্চয়",
+        "appliance": "বৈদ্যুতিক যন্ত্র"
+    },
+
+    "Marathi": {
+        "previous bill": "मागील महिन्याचे वीज बिल",
+        "current bill": "या महिन्याचे वीज बिल",
+        "energy charges": "वीज वापराचा खर्च",
+        "consumption charges": "वीज वापराचे शुल्क",
+        "fixed charges": "निश्चित शुल्क",
+        "other charges": "इतर शुल्क",
+        "total amount": "एकूण रक्कम",
+        "total bill": "एकूण वीज बिल",
+        "bill amount": "बिलाची रक्कम",
+        "bill comparison": "वीज बिलाची तुलना",
+        "charge changes": "शुल्कातील बदल",
+        "units consumed": "वापरलेले वीज युनिट",
+        "electricity consumption": "वीज वापर",
+        "consumption": "तुम्ही वापरलेली वीज",
+        "increase": "वाढ",
+        "increased": "वाढले",
+        "decrease": "घट",
+        "decreased": "कमी झाले",
+        "changes": "बदल",
+        "units": "युनिट",
+        "charges": "शुल्क",
+        "amount": "रक्कम",
+        "previous": "मागील",
+        "current": "सध्याचे",
+        "electricity bill": "वीज बिल",
+        "savings": "बचत",
+        "appliance": "विद्युत उपकरण"
+    },
+
+    "Gujarati": {
+        "previous bill": "ગયા મહિનાનું વીજળી બિલ",
+        "current bill": "આ મહિનાનું વીજળી બિલ",
+        "energy charges": "વીજળી વપરાશનો ખર્ચ",
+        "consumption charges": "વીજળી વપરાશનો ચાર્જ",
+        "fixed charges": "નિશ્ચિત ચાર્જ",
+        "other charges": "અન્ય ચાર્જ",
+        "total amount": "કુલ રકમ",
+        "total bill": "કુલ વીજળી બિલ",
+        "bill amount": "બિલની રકમ",
+        "bill comparison": "વીજળી બિલની સરખામણી",
+        "charge changes": "ચાર્જમાં ફેરફાર",
+        "units consumed": "વપરાયેલા વીજળીના યુનિટ",
+        "electricity consumption": "વીજળીનો વપરાશ",
+        "consumption": "તમે વાપરેલી વીજળી",
+        "increase": "વધારો",
+        "increased": "વધ્યો",
+        "decrease": "ઘટાડો",
+        "decreased": "ઘટ્યો",
+        "changes": "ફેરફારો",
+        "units": "યુનિટ",
+        "charges": "ચાર્જ",
+        "amount": "રકમ",
+        "previous": "અગાઉનું",
+        "current": "વર્તમાન",
+        "electricity bill": "વીજળી બિલ",
+        "savings": "બચત",
+        "appliance": "વીજ ઉપકરણ"
+    },
+
+    "Punjabi": {
+        "previous bill": "ਪਿਛਲੇ ਮਹੀਨੇ ਦਾ ਬਿਜਲੀ ਬਿੱਲ",
+        "current bill": "ਇਸ ਮਹੀਨੇ ਦਾ ਬਿਜਲੀ ਬਿੱਲ",
+        "energy charges": "ਬਿਜਲੀ ਦੀ ਵਰਤੋਂ ਦਾ ਖਰਚਾ",
+        "consumption charges": "ਬਿਜਲੀ ਦੀ ਵਰਤੋਂ ਦਾ ਖਰਚਾ",
+        "fixed charges": "ਨਿਸ਼ਚਿਤ ਖਰਚੇ",
+        "other charges": "ਹੋਰ ਖਰਚੇ",
+        "total amount": "ਕੁੱਲ ਰਕਮ",
+        "total bill": "ਕੁੱਲ ਬਿਜਲੀ ਬਿੱਲ",
+        "bill amount": "ਬਿੱਲ ਦੀ ਰਕਮ",
+        "bill comparison": "ਬਿਜਲੀ ਬਿੱਲ ਦੀ ਤੁਲਨਾ",
+        "charge changes": "ਖਰਚਿਆਂ ਵਿੱਚ ਬਦਲਾਅ",
+        "units consumed": "ਵਰਤੇ ਗਏ ਬਿਜਲੀ ਯੂਨਿਟ",
+        "electricity consumption": "ਬਿਜਲੀ ਦੀ ਵਰਤੋਂ",
+        "consumption": "ਤੁਹਾਡੇ ਵੱਲੋਂ ਵਰਤੀ ਗਈ ਬਿਜਲੀ",
+        "increase": "ਵਾਧਾ",
+        "increased": "ਵਧਿਆ",
+        "decrease": "ਕਮੀ",
+        "decreased": "ਘਟਿਆ",
+        "changes": "ਬਦਲਾਅ",
+        "units": "ਯੂਨਿਟ",
+        "charges": "ਖਰਚੇ",
+        "amount": "ਰਕਮ",
+        "previous": "ਪਿਛਲਾ",
+        "current": "ਮੌਜੂਦਾ",
+        "electricity bill": "ਬਿਜਲੀ ਬਿੱਲ",
+        "savings": "ਬਚਤ",
+        "appliance": "ਬਿਜਲੀ ਦਾ ਉਪਕਰਣ"
+    },
+
+    "Urdu": {
+        "previous bill": "گزشتہ مہینے کا بجلی کا بل",
+        "current bill": "اس مہینے کا بجلی کا بل",
+        "energy charges": "بجلی کے استعمال کا خرچ",
+        "consumption charges": "بجلی کے استعمال کے اخراجات",
+        "fixed charges": "مقررہ اخراجات",
+        "other charges": "دیگر اخراجات",
+        "total amount": "کل رقم",
+        "total bill": "کل بجلی کا بل",
+        "bill amount": "بل کی رقم",
+        "bill comparison": "بجلی کے بل کا موازنہ",
+        "charge changes": "اخراجات میں تبدیلی",
+        "units consumed": "استعمال کیے گئے بجلی کے یونٹ",
+        "electricity consumption": "بجلی کا استعمال",
+        "consumption": "آپ کی استعمال کردہ بجلی",
+        "increase": "اضافہ",
+        "increased": "بڑھ گیا",
+        "decrease": "کمی",
+        "decreased": "کم ہو گیا",
+        "changes": "تبدیلیاں",
+        "units": "یونٹ",
+        "charges": "اخراجات",
+        "amount": "رقم",
+        "previous": "پچھلا",
+        "current": "موجودہ",
+        "electricity bill": "بجلی کا بل",
+        "savings": "بچت",
+        "appliance": "بجلی کا آلہ"
+    }
+}
+
+
+def localize_voice_summary(text, language):
+    """
+    Replace common English electricity-bill terminology
+    with the selected language before speech generation.
+    """
+
+    if not isinstance(text, str) or language == "English":
+        return text
+
+    translations = VOICE_TERMS.get(language, {})
+
+    # Replace longer phrases first.
+    sorted_terms = sorted(
+        translations.items(),
+        key=lambda item: len(item[0]),
+        reverse=True
+    )
+
+    result = text
+
+    for english, translated in sorted_terms:
+        pattern = re.compile(
+            r"(?<!\w)" + re.escape(english) + r"(?!\w)",
+            flags=re.IGNORECASE
+        )
+        result = pattern.sub(lambda match: translated, result)
+
+    return result
 
 
 # =====================================================
@@ -108,25 +452,18 @@ div[data-testid="stVerticalBlockBorderWrapper"] {
     border-radius: 16px;
 }
 
-/* =================================================
-   EQUAL HEIGHT HOME NAVIGATION CARDS
-   ================================================= */
-
-/* Give all four home cards the same height. */
 div[class*="st-key-home_card_"] {
     height: 220px;
     min-height: 220px;
     box-sizing: border-box;
 }
 
-/* Apply consistent sizing to the bordered card. */
 div[class*="st-key-home_card_"] [data-testid="stVerticalBlockBorderWrapper"] {
     height: 220px;
     min-height: 220px;
     box-sizing: border-box;
 }
 
-/* Keep card content and navigation buttons aligned. */
 div[class*="st-key-home_card_"] [data-testid="stVerticalBlock"] {
     height: 100%;
     min-height: 220px;
@@ -135,7 +472,6 @@ div[class*="st-key-home_card_"] [data-testid="stVerticalBlock"] {
     flex-direction: column;
     justify-content: space-between;
 }
-
 </style>
 """, unsafe_allow_html=True)
 
@@ -281,15 +617,6 @@ VOICE_SUMMARIES = {
 # =====================================================
 
 def render_voice(page):
-    """
-    Play a concise page summary in the selected language.
-
-    Feature pages can provide a data-driven summary by setting:
-        st.session_state["voice_summaries"]["Comparison"] = "..."
-
-    The comparison page should build that text from verified bill values
-    and the AI findings actually displayed to the user.
-    """
 
     if not st.session_state.voice_enabled:
         return
@@ -322,22 +649,29 @@ def render_voice(page):
         else default_summary
     )
 
-    # Regenerate if page or spoken content changes.
+    # Translate common English bill terminology.
+    # Numbers and currency values remain unchanged.
+    spoken_summary = localize_voice_summary(
+        summary,
+        language
+    )
+
+    # Regenerate if page, language, or spoken content changes.
     if (
         st.session_state.voice_page != page
-        or st.session_state.voice_audio_text != summary
+        or st.session_state.voice_audio_text != spoken_summary
     ):
         st.session_state.voice_audio = None
         st.session_state.voice_error = None
 
         try:
             st.session_state.voice_audio = generate_speech(
-                summary,
+                spoken_summary,
                 language
             )
 
             st.session_state.voice_page = page
-            st.session_state.voice_audio_text = summary
+            st.session_state.voice_audio_text = spoken_summary
 
         except Exception:
             st.session_state.voice_error = (
@@ -644,9 +978,6 @@ elif current_page == "Comparison":
 
     load_feature_page("1_Bill_Comparison.py")
 
-    # Run after the comparison page so its summary is available.
-    render_voice(current_page)
-
 
 # =====================================================
 # APPLIANCE INSIGHTS
@@ -655,7 +986,6 @@ elif current_page == "Comparison":
 elif current_page == "Insights":
 
     load_feature_page("2_Appliance_Insights.py")
-
     render_voice(current_page)
 
 
@@ -727,7 +1057,6 @@ elif current_page == "Settings":
     st.subheader("Language")
 
     language_labels = list(LANGUAGES.values())
-
     current_label = LANGUAGES[st.session_state.language]
 
     chosen_label = st.selectbox(
